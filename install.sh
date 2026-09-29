@@ -104,6 +104,7 @@ fi
 
 JOURNALD_CONF="/etc/systemd/journald.conf"
 RSYSLOG_CONF="/etc/rsyslog.d/50-default.conf"
+APPARMOR_LOCAL="/etc/apparmor.d/local/usr.sbin.rsyslogd"
 
 # Storage 설정
 if grep -qE '^[#[:space:]]*Storage=' "$JOURNALD_CONF"; then
@@ -131,6 +132,17 @@ EOF
 mkdir -p /run/log/rsyslog
 chown syslog:syslog /run/log/rsyslog
 chmod 755 /run/log/rsyslog
+
+if ! grep -qF '/run/log/** rwk,' "$APPARMOR_LOCAL"; then
+    cat >> "$APPARMOR_LOCAL" <<'EOF'
+
+# Allow volatile logs
+/run/log/ rw,
+/run/log/** rwk,
+EOF
+fi
+
+apparmor_parser -r /etc/apparmor.d/usr.sbin.rsyslogd
 
 systemctl restart rsyslog
 systemctl restart systemd-journald
