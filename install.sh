@@ -102,6 +102,19 @@ EOF
     systemctl enable bluetooth.service
 fi
 
+#flash off
+systemctl disable --now sysstat sysstat-collect.timer sysstat-summary.timer
+systemctl disable --now fwupd-refresh.timer man-db.timer dpkg-db-backup.timer e2scrub_all.timer
+
+apt-get purge -y landscape-common
+pro config set apt_news=false
+
+systemctl disable --now esm-cache.service 2>/dev/null
+systemctl disable --now apt-daily.timer apt-daily-upgrade.timer
+
+apt-get purge -y unattended-upgrades
+rm -rf /var/log/unattended-upgrades
+
 JOURNALD_CONF="/etc/systemd/journald.conf"
 RSYSLOG_CONF="/etc/rsyslog.d/50-default.conf"
 APPARMOR_LOCAL="/etc/apparmor.d/local/usr.sbin.rsyslogd"
@@ -183,6 +196,9 @@ systemctl start nginx
 
 rm -f eslap-config.tgz
 rm -rf /tmp/4seils
+
+systemctl stop eslap-cam.service
+systemctl disable eslap-cam.service
 
 systemctl disable unattended-upgrades
 systemctl stop unattended-upgrades
