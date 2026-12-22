@@ -114,24 +114,12 @@ systemctl disable --now apt-daily.timer apt-daily-upgrade.timer
 
 apt-get purge -y unattended-upgrades
 rm -rf /var/log/unattended-upgrades
+systemctl disable unattended-upgrades
+systemctl stop unattended-upgrades
 
-JOURNALD_CONF="/etc/systemd/journald.conf"
+# rsyslog
 RSYSLOG_CONF="/etc/rsyslog.d/50-default.conf"
 APPARMOR_LOCAL="/etc/apparmor.d/local/usr.sbin.rsyslogd"
-
-# Storage 설정
-if grep -qE '^[#[:space:]]*Storage=' "$JOURNALD_CONF"; then
-    sed -i -E 's|^[#[:space:]]*Storage=.*|Storage=volatile|' "$JOURNALD_CONF"
-else
-    sed -i '/^\[Journal\]/a Storage=volatile' "$JOURNALD_CONF"
-fi
-
-# 최대 journal 크기 설정
-if grep -qE '^[#[:space:]]*SystemMaxUse=' "$JOURNALD_CONF"; then
-    sed -i -E 's|^[#[:space:]]*SystemMaxUse=.*|SystemMaxUse=12M|' "$JOURNALD_CONF"
-else
-    sed -i '/^\[Journal\]/a SystemMaxUse=12M' "$JOURNALD_CONF"
-fi
 
 # /var/log/ → /run/log/ 변경
 sed -i 's|/var/log/|/run/log/rsyslog/|g' "$RSYSLOG_CONF"
@@ -158,7 +146,41 @@ fi
 apparmor_parser -r /etc/apparmor.d/usr.sbin.rsyslogd
 
 systemctl restart rsyslog
-systemctl restart systemd-journald
+
+# journald: 기존 로그 수준과 보존 기간을 유지하고 RAM 사용량을 제한한다.
+configure_volatile_journal() {
+    local pid journals
+    local conf=/etc/systemd/journald.conf.d/volatile.conf
+    mkdir -p /etc/systemd/journald.conf.d || return 1
+
+    # 최초 설치 시 설정한 로그 수준과 보존 기간 등 다른 항목은 유지한다.
+    if [[ -f "$conf" ]] && grep -qxF '[Journal]' "$conf"; then
+        sed -i -E '
+            /^[[:space:]]*(Storage|RuntimeMaxUse)[[:space:]]*=/d
+            /^\[Journal\]$/a\
+Storage=volatile\
+RuntimeMaxUse=32M
+        ' "$conf" || return 1
+    else
+        printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=32M\n' > "$conf" || return 1
+    fi
+
+    systemctl restart systemd-journald.service || return 1
+
+    # 실행 중인 journald가 RAM 저널을 연 경우에만 기존 영구 로그를 삭제한다.
+    pid=$(systemctl show -p MainPID --value systemd-journald.service) || return 1
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+    journals=$(readlink /proc/"$pid"/fd/* 2>/dev/null) || return 1
+    grep -qE '^/run/log/journal/[^/]+/system[.]journal$' <<< "$journals" || return 1
+    if grep -q '^/var/log/journal/' <<< "$journals"; then
+        return 1
+    fi
+    rm -rf /var/log/journal
+}
+
+if ! configure_volatile_journal; then
+    echo "WARNING: Check journald configuration and /var/log/journal cleanup." >&2
+fi
 
 systemctl stop eslap-config
 systemctl stop nginx
@@ -166,6 +188,23 @@ systemctl stop nginx
 rm -rf /usr/lib/4seils
 
 apt-get install -y nginx libpam0g-dev sshpass
+
+# 패키지 설치 후 업데이트 관리 도구와 sysstat을 제거한다.
+# 이미지에 없는 패키지는 건너뛰고 설정만 남은 패키지도 정리한다.
+purge_packages=()
+for package in update-manager-core ubuntu-release-upgrader-core update-notifier-common sysstat; do
+    if dpkg-query -W "$package" >/dev/null 2>&1; then
+        purge_packages+=("$package")
+    fi
+done
+if (( ${#purge_packages[@]} )); then
+    DEBIAN_FRONTEND=noninteractive apt-get purge -y "${purge_packages[@]}" || echo "WARNING: AP package purge failed." >&2
+fi
+
+# 설치 과정에서 시작된 cron도 중지하고 부팅 시 자동 실행을 해제한다.
+if systemctl cat cron.service >/dev/null 2>&1; then
+    systemctl disable --now cron.service || echo "WARNING: Failed to disable cron." >&2
+fi
 
 rm -rf /tmp/4seils
 mkdir /tmp/4seils
@@ -194,11 +233,10 @@ systemctl start eslap-config
 systemctl stop nginx
 systemctl start nginx
 
-rm -f eslap-config.tgz
-rm -rf /tmp/4seils
-
 systemctl stop eslap-cam.service
 systemctl disable eslap-cam.service
 
-systemctl disable unattended-upgrades
-systemctl stop unattended-upgrades
+rm -f eslap-config.tgz
+rm -rf /tmp/4seils
+
+
